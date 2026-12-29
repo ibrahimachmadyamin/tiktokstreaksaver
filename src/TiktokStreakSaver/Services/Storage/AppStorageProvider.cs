@@ -1,0 +1,12 @@
+namespace TiktokStreakSaver.Services.Storage;
+
+public static class AppStorageProvider
+{
+    private static IAppStorage? _instance;
+
+    public static IAppStorage Current => _instance ??= Create();
+
+    public static void SetInstance(IAppStorage storage) => _instance = storage;
+
+    private static IAppStorage Create() => new MauiPreferencesAppStorage();
+}

@@ -1,0 +1,204 @@
+name: Android Release Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number (e.g., 1.0.0)'
+        required: true
+        default: '1.0.0'
+      create_release:
+        description: 'Publish GitHub Release'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_VERSION: '9.0.x'
+  PROJECT_PATH: src/TiktokStreakSaver/TiktokStreakSaver.csproj
+  TEST_PROJECT_PATH: src/TiktokStreakSaver.Tests/TiktokStreakSaver.Tests.csproj
+
+jobs:
+  build-android:
+    name: Release Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify automation JS syntax, DOM tests, and manifest SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check src/TiktokStreakSaver/Resources/Raw/tiktok_automation.js
+          node --check remote/tiktok_automation.js
+          node tests/automation_dom_test.mjs
+
+          RAW_SHA=$(sha256sum src/TiktokStreakSaver/Resources/Raw/tiktok_automation.js | awk '{print $1}')
+          REMOTE_SHA=$(sha256sum remote/tiktok_automation.js | awk '{print $1}')
+          MANIFEST_SHA=$(node -e "const m = require('./remote/automation_manifest.json'); console.log((m.sha256 || '').toLowerCase());")
+
+          test "$RAW_SHA" = "$REMOTE_SHA"
+          test "$REMOTE_SHA" = "$MANIFEST_SHA"
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+          global-json-file: global.json
+
+      - name: Run xUnit tests
+        run: dotnet test ${{ env.TEST_PROJECT_PATH }} -c Release
+
+      - name: Setup Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: '17'
+
+      - name: Install MAUI Android workload
+        run: dotnet workload install maui-android
+
+      - name: Restore dependencies
+        run: dotnet restore ${{ env.PROJECT_PATH }}
+
+      - name: Compute version
+        id: get_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
+          VC=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+          echo "Building Streak Saver v$VER (versionCode=$VC)"
+
+      - name: Prepare signing keystore
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SIGNING_PASS: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="src/TiktokStreakSaver/streaksaver.keystore"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SIGNING_PASS" ]; then
+            echo "Using repository signing keystore from GitHub Secrets."
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
+            KEY_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$SIGNING_PASS" | awk -F',' '/PrivateKeyEntry|keyEntry/{print $1; exit}' | xargs || true)
+            if [ -z "$KEY_ALIAS" ]; then
+              KEY_ALIAS="streaksaver"
+            fi
+            echo "key_alias=$KEY_ALIAS" >> "$GITHUB_OUTPUT"
+            echo "key_pass=$SIGNING_PASS" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64/ANDROID_SIGNING_PASSWORD not set — generating fallback signing keystore."
+            echo "### Temporary signing key used" >> "$GITHUB_STEP_SUMMARY"
+            echo "Add \`ANDROID_KEYSTORE_BASE64\` and \`ANDROID_SIGNING_PASSWORD\` in **Settings → Secrets and variables → Actions** for seamless updates across releases." >> "$GITHUB_STEP_SUMMARY"
+            rm -f "$KS_PATH"
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -alias streaksaver \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass streaksaver123 -keypass streaksaver123 \
+              -dname "CN=Streak Saver, OU=Android, O=IbrahimAchmadYamin, L=Jakarta, S=DKI, C=ID"
+            echo "key_alias=streaksaver" >> "$GITHUB_OUTPUT"
+            echo "key_pass=streaksaver123" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Android Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish ${{ env.PROJECT_PATH }} \
+            -f net9.0-android \
+            -c Release \
+            -o ./artifacts \
+            -p:ApplicationVersion="${{ steps.get_version.outputs.version_code }}" \
+            -p:ApplicationDisplayVersion="${{ steps.get_version.outputs.version }}" \
+            -p:AndroidSigningKeyAlias="${{ steps.signing.outputs.key_alias }}" \
+            -p:AndroidSigningKeyPass="${{ steps.signing.outputs.key_pass }}" \
+            -p:AndroidSigningStorePass="${{ steps.signing.outputs.key_pass }}"
+
+      - name: Rename and verify APK
+        id: rename_apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.get_version.outputs.version }}"
+          NEW_NAME="StreakSaver-v${VER}.apk"
+          STABLE_NAME="StreakSaver.apk"
+          APK=$(find ./artifacts -maxdepth 1 -name "*-Signed.apk" | head -n 1 || true)
+          if [ -z "$APK" ]; then
+            APK=$(find ./artifacts -maxdepth 1 -name "*.apk" | head -n 1 || true)
+          fi
+          if [ -z "$APK" ]; then
+            echo "::error::No APK found in ./artifacts"
+            exit 1
+          fi
+          mv "$APK" "./artifacts/$NEW_NAME"
+          cp "./artifacts/$NEW_NAME" "./artifacts/$STABLE_NAME"
+          find ./artifacts -maxdepth 1 -name "*.apk" ! -name "$NEW_NAME" ! -name "$STABLE_NAME" -delete
+          ls -lh ./artifacts/*.apk
+
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "./artifacts/$NEW_NAME"
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreakSaver-v${{ steps.get_version.outputs.version }}
+          path: ./artifacts/*.apk
+          retention-days: 30
+
+      - name: Prepare release notes
+        shell: bash
+        env:
+          VER: ${{ steps.get_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node <<'EOF'
+          const fs = require('fs');
+          const ver = process.env.VER || '1.0.0';
+          const text = fs.readFileSync('CHANGELOG.md', 'utf8');
+          const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const match = text.match(new RegExp('^## \\[' + escaped + '\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|(?![\\s\\S]))', 'm'));
+          const fallback = text.match(/^## \[(?!Unreleased\])[^\]]+\][^\n]*\n([\s\S]*?)(?=^## \[|(?![\s\S]))/m);
+          const body = (match && match[1].trim()) || (fallback && fallback[1].trim()) || `Streak Saver v${ver} — Update-resilient Android release.`;
+          fs.writeFileSync('release-notes.md', body + '\n', 'utf8');
+          EOF
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.create_release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.get_version.outputs.version) || github.ref_name }}
+          name: Streak Saver v${{ steps.get_version.outputs.version }}
+          body_path: release-notes.md
+          generate_release_notes: false
+          files: ./artifacts/*.apk
+          draft: false
+          prerelease: false

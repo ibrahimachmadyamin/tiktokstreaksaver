@@ -1,0 +1,6 @@
+{
+  "scriptVersion": 2,
+  "sha256": "6981e45d1e405d89ddb1851ae5f8af96241b933fd707ead318db296a352d3bcd",
+  "scriptUrl": "https://raw.githubusercontent.com/ibrahimachmadyamin/tiktokstreaksaver/main/remote/tiktok_automation.js",
+  "notes": "Engine v2: deduplicated row discovery, self-handle exclusion, 4-tier header resolution, multi-editor send verification, and terminal blocker detection."
+}
