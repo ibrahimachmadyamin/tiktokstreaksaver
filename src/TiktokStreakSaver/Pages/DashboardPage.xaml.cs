@@ -479,11 +479,27 @@ public partial class DashboardPage : ContentPage
             return;
         }
 
-        var confirm = await DisplayAlert(
-            "Run Now",
-            $"This will send your streak message to {friends.Count} friend{(friends.Count != 1 ? "s" : "")}. Continue?",
-            "Run", "Cancel");
-        if (!confirm) return;
+        var today = DateTime.Today;
+        var pendingTodayCount = friends.Count(f => !f.LastMessageSent.HasValue || f.LastMessageSent.Value.Date != today);
+        bool ignoreCooldown = false;
+
+        if (pendingTodayCount == 0)
+        {
+            var sendAgain = await DisplayAlert(
+                "Already Sent Today",
+                $"All {friends.Count} enabled friend{(friends.Count != 1 ? "s" : "")} are already marked as messaged today. Do you want to send again anyway?",
+                "Send Again", "Cancel");
+            if (!sendAgain) return;
+            ignoreCooldown = true;
+        }
+        else
+        {
+            var confirm = await DisplayAlert(
+                "Run Now",
+                $"This will send your streak message to {pendingTodayCount} pending friend{(pendingTodayCount != 1 ? "s" : "")}. Continue?",
+                "Run", "Cancel");
+            if (!confirm) return;
+        }
 
         _messageDraft = MessageEditor.Text ?? _messageDraft;
         PersistMessageText();
@@ -493,7 +509,7 @@ public partial class DashboardPage : ContentPage
         if (!permissionGranted) return;
 
         var context = Platform.CurrentActivity ?? Android.App.Application.Context;
-        bool started = TiktokStreakSaver.Platforms.Android.StreakScheduler.RunNow(context);
+        bool started = TiktokStreakSaver.Platforms.Android.StreakScheduler.RunNow(context, ignoreCooldown);
         if (started)
         {
             await DisplayAlert("Started", "Streak run started. Check the notification for progress.", "OK");

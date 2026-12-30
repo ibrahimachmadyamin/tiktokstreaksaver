@@ -1,6 +1,6 @@
 {
-  "scriptVersion": 2,
-  "sha256": "6981e45d1e405d89ddb1851ae5f8af96241b933fd707ead318db296a352d3bcd",
+  "scriptVersion": 3,
+  "sha256": "bf18ea57aaa0f2933b469bbe56281d10f81b3888cd0df9caa954acad70a56b45",
   "scriptUrl": "https://raw.githubusercontent.com/ibrahimachmadyamin/tiktokstreaksaver/main/remote/tiktok_automation.js",
-  "notes": "Engine v2: deduplicated row discovery, self-handle exclusion, 4-tier header resolution, multi-editor send verification, and terminal blocker detection."
+  "notes": "Engine v3: DPI-scaled geometry, non-invasive fetch/XHR/WebSocket tracker, outgoing bubble & error-badge verification, mandatory post-send settle, and strict composer-zone send button targeting."
 }

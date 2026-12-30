@@ -306,8 +306,8 @@ class FakeElement {
 
 // ── Deterministic Virtual Timer Harness ──────────────────────────────────────
 
-function createEnv({ url = 'https://www.tiktok.com/messages?lang=en', target, config = null, setupDom }) {
-    const body = new FakeElement('body', {}, { left: 0, top: 0, width: 1920, height: 1080 });
+function createEnv({ url = 'https://www.tiktok.com/messages?lang=en', target, config = null, viewportWidth = 1920, viewportHeight = 1080, setupDom }) {
+    const body = new FakeElement('body', {}, { left: 0, top: 0, width: viewportWidth, height: viewportHeight });
     const logs = [];
     let result = null;
 
@@ -358,9 +358,9 @@ function createEnv({ url = 'https://www.tiktok.com/messages?lang=en', target, co
 
     const windowObj = {
         location: { href: url },
-        innerWidth: 1920,
-        innerHeight: 1080,
-        screen: { width: 1920, height: 1080 },
+        innerWidth: viewportWidth,
+        innerHeight: viewportHeight,
+        screen: { width: viewportWidth, height: viewportHeight },
         document,
         Event: FakeEvent,
         PointerEvent: FakeEvent,
@@ -466,8 +466,12 @@ test('Scenario 1: 2026 Broken DOM (side-nav self ID + 125 nested nodes + no Chat
             const sendBtn = new FakeElement('button', { 'aria-label': 'Send message' }, { left: 1710, top: 964, width: 48, height: 36 });
             sendBtn.onClick = () => {
                 if (composer.textContent.trim().length > 0) {
-                    sentMessages.push(composer.textContent.trim());
+                    const txt = composer.textContent.trim();
+                    sentMessages.push(txt);
                     composer.textContent = ''; // Simulate TikTok clearing input on successful send
+                    const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 900, top: 700, width: 300, height: 40 });
+                    bubble.textContent = txt;
+                    rightPane.appendChild(bubble);
                 }
             };
             rightPane.appendChild(composer);
@@ -531,7 +535,13 @@ test('Scenario 2: React Fiber pre-click fast-path jumps directly to row #18 and 
                 return: null
             };
             const sendBtn = new FakeElement('button', { 'data-e2e': 'message-send' }, { left: 1650, top: 960, width: 44, height: 40 });
-            sendBtn.onClick = () => { composer.textContent = ''; };
+            sendBtn.onClick = () => {
+                const txt = composer.textContent.trim();
+                composer.textContent = '';
+                const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 900, top: 700, width: 300, height: 40 });
+                bubble.textContent = txt;
+                rightPane.appendChild(bubble);
+            };
             rightPane.appendChild(composer);
             rightPane.appendChild(sendBtn);
             body.appendChild(rightPane);
@@ -580,8 +590,12 @@ test('Scenario 3: Skeleton loader (side-nav-skeleton) clears after 5.5s, adaptiv
                 const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 580, top: 960, width: 900, height: 40 });
                 const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 1520, top: 960, width: 44, height: 40 });
                 sendBtn.onClick = () => {
-                    sent = composer.textContent.trim() === 'Streak!';
+                    const txt = composer.textContent.trim();
+                    sent = txt === 'Streak!';
                     composer.textContent = '';
+                    const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 900, top: 700, width: 300, height: 40 });
+                    bubble.textContent = txt;
+                    body.appendChild(bubble);
                 };
 
                 row.onClick = () => {
@@ -628,6 +642,9 @@ test('Scenario 4: Group chat matching skips DMs and matches substring "Squad �
             sendBtn.onClick = () => {
                 sent = composer.textContent.trim();
                 composer.textContent = '';
+                const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 900, top: 700, width: 300, height: 40 });
+                bubble.textContent = sent;
+                body.appendChild(bubble);
             };
 
             dmRow.onClick = () => clicked.push('dm');
@@ -695,6 +712,113 @@ test('Scenario 6: Unconfirmed send (composer stays populated) reports failure in
 
     assert.equal(result.success, false, 'Must fail when composer does not clear');
     assert.ok(result.error.toLowerCase().includes('not confirmed'), `Unexpected error: ${result.error}`);
+});
+
+test('Scenario 7: High-DPI 5400x3037 false-positive guard (composer clears with NO bubble and NO network request)', () => {
+    const { result, logs } = createEnv({
+        viewportWidth: 5400,
+        viewportHeight: 3037,
+        target: { userName: 'ngapajal', message: 'Hey! Keeping our streak alive!', isGroup: false },
+        setupDom: ({ body }) => {
+            const listWrap = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-list' }, { left: 500, top: 0, width: 900, height: 2400 });
+            const row = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-item' }, { left: 520, top: 180, width: 820, height: 180 });
+            const rightHeader = new FakeElement('div', {}, { left: 1500, top: 40, width: 3600, height: 140 });
+            const headerLink = new FakeElement('a', { href: '/@initial' }, { left: 1600, top: 70, width: 400, height: 60 });
+            rightHeader.appendChild(headerLink);
+
+            const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 1520, top: 2700, width: 3000, height: 120 });
+            const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 4600, top: 2710, width: 140, height: 100 });
+            // Simulate exact false-positive bug: input clears, NO outgoing bubble, NO fetch/XHR/WS packet!
+            sendBtn.onClick = () => {
+                composer.textContent = '';
+            };
+            row.onClick = () => {
+                headerLink.setAttribute('href', '/@ngapajal');
+            };
+
+            listWrap.appendChild(row);
+            body.appendChild(listWrap);
+            body.appendChild(rightHeader);
+            body.appendChild(composer);
+            body.appendChild(sendBtn);
+            return {};
+        }
+    });
+
+    assert.equal(result.success, false, `Must reject false-positive clear! Logs:\n${logs.join('\n')}`);
+    assert.ok(result.error.toLowerCase().includes('without outgoing bubble or network request'), `Unexpected error: ${result.error}`);
+    assert.ok(logs.some(l => l.includes('vpScale=2.81')), 'Should detect high-DPI scale factor');
+});
+
+test('Scenario 8: High-DPI 5400x3037 async fetch + outgoing bubble waits for settle and confirms delivery', () => {
+    let fetchFinishedAt = -1;
+    let settledLogFound = false;
+
+    const { result, logs } = createEnv({
+        viewportWidth: 5400,
+        viewportHeight: 3037,
+        target: { userName: 'ngapajal', message: 'Hey! Keeping our streak alive! 🔥', isGroup: false },
+        setupDom: ({ body, window, setTimeoutFake }) => {
+            window.fetch = (url, opts) => {
+                let onResolve;
+                const p = {
+                    then: (cb) => {
+                        onResolve = cb;
+                        return { then: () => ({ catch: () => { } }) };
+                    }
+                };
+                // Simulate slow 1500ms ByteDance IM POST request
+                setTimeoutFake(() => {
+                    fetchFinishedAt = Date.now();
+                    if (onResolve) onResolve({ status: 200, clone: () => ({ json: () => Promise.resolve({ status_code: 0 }) }) });
+                }, 1500);
+                return p;
+            };
+
+            const listWrap = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-list' }, { left: 500, top: 0, width: 900, height: 2400 });
+            const row = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-item' }, { left: 520, top: 180, width: 820, height: 180 });
+            const rightHeader = new FakeElement('div', {}, { left: 1500, top: 40, width: 3600, height: 140 });
+            const headerLink = new FakeElement('a', { href: '/@initial' }, { left: 1600, top: 70, width: 400, height: 60 });
+            rightHeader.appendChild(headerLink);
+
+            const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 1520, top: 2700, width: 3000, height: 120 });
+            composer['__reactFiber$draft'] = {
+                stateNode: {
+                    editor: {},
+                    focus: () => { },
+                    _onPaste: (ev) => {
+                        composer.textContent = ev.clipboardData.getData('text/plain');
+                    }
+                },
+                return: null
+            };
+            const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 4600, top: 2710, width: 140, height: 100 });
+            sendBtn.onClick = () => {
+                const txt = composer.textContent.trim();
+                composer.textContent = '';
+                const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 2600, top: 1800, width: 1200, height: 120 });
+                bubble.textContent = txt;
+                body.appendChild(bubble);
+                window.fetch('https://www.tiktok.com/api/im/message/send', { method: 'POST' });
+            };
+            row.onClick = () => {
+                headerLink.setAttribute('href', '/@ngapajal');
+            };
+
+            listWrap.appendChild(row);
+            body.appendChild(listWrap);
+            body.appendChild(rightHeader);
+            body.appendChild(composer);
+            body.appendChild(sendBtn);
+            return {};
+        }
+    });
+
+    settledLogFound = logs.some(l => l.includes('[SEND] Delivery confirmed') && l.includes('newBubbles=1') && l.includes('netPackets=1'));
+    assert.equal(result.success, true, `Expected delivery success, got: ${JSON.stringify(result)}\nLogs:\n${logs.join('\n')}`);
+    assert.ok(fetchFinishedAt > 0, 'Async fetch should have completed before reporting success');
+    assert.ok(settledLogFound, `Expected bubble+network confirmation log! Logs:\n${logs.join('\n')}`);
+    assert.ok(logs.some(l => l.includes('[NET] fetch done HTTP 200')), 'Tracker should log HTTP 200 completion');
 });
 
 // ── Runner ───────────────────────────────────────────────────────────────────

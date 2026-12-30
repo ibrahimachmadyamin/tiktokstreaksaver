@@ -1,11 +1,11 @@
-// TikTok Streak Saver — Automation Engine v2
-// Multi-layered, update-resilient DOM + React Fiber automation script for TikTok Web DM.
+// TikTok Streak Saver — Automation Engine v3
+// Multi-layered, DPI-scaled, network/bubble-verified DOM + React Fiber automation script for TikTok Web DM.
 // NOTE: Compatible with remote hot-patching via window.__STREAK_TARGET__ and window.__STREAK_CONFIG__.
 
 (function () {
     'use strict';
 
-    var ENGINE_VERSION = 2;
+    var ENGINE_VERSION = 3;
     var runId = (window.__STREAK_RUN_ID__ || 0) + 1;
     window.__STREAK_RUN_ID__ = runId;
 
@@ -56,12 +56,19 @@
         chatSwitchTimeoutMs: 2500,
         maxScrollAttempts: 50,
         scrollWaitMs: 1800,
-        sendVerifyPollMs: 250,
-        sendVerifyTimeoutMs: 2200,
-        enterFallbackDelayMs: 600,
+        sendVerifyPollMs: 300,
+        sendVerifyTimeoutMs: 7500,
+        sendSettleMs: 2200,
+        nativeClickFallbackDelayMs: 600,
+        enterFallbackDelayMs: 1200,
+        composerButtonProximityY: 240,
         leftNavMaxX: 200,
         listPaneMaxX: 760,
         headerMaxY: 240,
+        rowMinHeight: 28,
+        rowMaxHeight: 190,
+        rowMinWidth: 120,
+        rowDedupeBandY: 10,
         rowSelectorsPrimary: [
             '[data-e2e="dm-new-conversation-item"]',
             '[data-e2e="conversation-item"]',
@@ -165,9 +172,165 @@
     var checkedRowKeys = {};
     var selfHandles = {};
     var newItemsFound = 0;
-    var rightPaneLeft = 480;
+    var getViewportScale = function () {
+        var w = (window && window.innerWidth) ? window.innerWidth : 1920;
+        return Math.max(1, w / 1920);
+    };
+
+    var vpScale = getViewportScale();
+    var scaled = function (px) {
+        return Math.round(px * vpScale);
+    };
+
+    var rightPaneLeft = scaled(480);
     var lastOpenedSignature = '';
     var listContainerCache = null;
+
+    // ── Non-Invasive Outbound Network & WebSocket Tracker ────────────────────
+
+    var ensureNetworkTracker = function () {
+        if (window.__STREAK_NET_TRACKER__) return window.__STREAK_NET_TRACKER__;
+
+        var tracker = {
+            httpPostCount: 0,
+            wsSentCount: 0,
+            inFlightCount: 0,
+            hardFailures: [],
+            events: []
+        };
+        window.__STREAK_NET_TRACKER__ = tracker;
+
+        var isImEndpoint = function (url) {
+            return /\/im\/|message|send|frontier|tiktokv|conversation|dm/i.test(String(url || ''));
+        };
+
+        var pushEvent = function (msg) {
+            tracker.events.push(msg);
+            if (tracker.events.length > 40) tracker.events.shift();
+            log(msg);
+        };
+
+        try {
+            if (typeof window.fetch === 'function') {
+                var origFetch = window.fetch;
+                window.fetch = function () {
+                    var args = arguments;
+                    var req = args[0];
+                    var opts = args[1] || {};
+                    var url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
+                    var method = String((opts && opts.method) || (req && req.method) || 'GET').toUpperCase();
+                    var trackIt = (method === 'POST' || method === 'PUT') && isImEndpoint(url);
+
+                    if (trackIt) {
+                        tracker.httpPostCount++;
+                        tracker.inFlightCount++;
+                        pushEvent('[NET] fetch start ' + method + ' ' + String(url).substring(0, 80));
+                    }
+
+                    var promise = origFetch.apply(this, args);
+                    if (trackIt && promise && typeof promise.then === 'function') {
+                        promise.then(function (resp) {
+                            tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
+                            var status = resp && typeof resp.status === 'number' ? resp.status : 0;
+                            if (status >= 400) {
+                                tracker.hardFailures.push('HTTP ' + status + ' ' + String(url).substring(0, 60));
+                                pushEvent('[NET] fetch fail HTTP ' + status);
+                            } else {
+                                pushEvent('[NET] fetch done HTTP ' + status);
+                                try {
+                                    if (resp && typeof resp.clone === 'function') {
+                                        resp.clone().json().then(function (json) {
+                                            if (json && typeof json.status_code === 'number' && json.status_code !== 0) {
+                                                tracker.hardFailures.push('status_code=' + json.status_code);
+                                                pushEvent('[NET] fetch IM error status_code=' + json.status_code);
+                                            }
+                                        }).catch(function () { });
+                                    }
+                                } catch (e) { }
+                            }
+                        }, function (err) {
+                            tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
+                            tracker.hardFailures.push('Network error: ' + (err && err.message ? err.message : 'fetch rejected'));
+                            pushEvent('[NET] fetch rejected');
+                        });
+                    }
+                    return promise;
+                };
+            }
+        } catch (e) { }
+
+        try {
+            if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
+                var origOpen = window.XMLHttpRequest.prototype.open;
+                var origSend = window.XMLHttpRequest.prototype.send;
+                window.XMLHttpRequest.prototype.open = function (method, url) {
+                    this.__streakMethod = String(method || 'GET').toUpperCase();
+                    this.__streakUrl = String(url || '');
+                    return origOpen.apply(this, arguments);
+                };
+                window.XMLHttpRequest.prototype.send = function () {
+                    var xhr = this;
+                    var method = xhr.__streakMethod || 'GET';
+                    var url = xhr.__streakUrl || '';
+                    var trackIt = (method === 'POST' || method === 'PUT') && isImEndpoint(url);
+                    if (trackIt) {
+                        tracker.httpPostCount++;
+                        tracker.inFlightCount++;
+                        pushEvent('[NET] xhr start ' + method + ' ' + url.substring(0, 80));
+                        var onDone = function () {
+                            tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
+                            if (xhr.status >= 400) {
+                                tracker.hardFailures.push('XHR HTTP ' + xhr.status);
+                                pushEvent('[NET] xhr fail HTTP ' + xhr.status);
+                            } else {
+                                pushEvent('[NET] xhr done HTTP ' + xhr.status);
+                            }
+                        };
+                        if (typeof xhr.addEventListener === 'function') {
+                            xhr.addEventListener('loadend', onDone, { once: true });
+                        }
+                    }
+                    return origSend.apply(this, arguments);
+                };
+            }
+        } catch (e) { }
+
+        try {
+            if (typeof window.WebSocket === 'function' && window.WebSocket.prototype && typeof window.WebSocket.prototype.send === 'function') {
+                var origWsSend = window.WebSocket.prototype.send;
+                window.WebSocket.prototype.send = function () {
+                    tracker.wsSentCount++;
+                    pushEvent('[NET] ws frame sent (#' + tracker.wsSentCount + ')');
+                    return origWsSend.apply(this, arguments);
+                };
+            }
+        } catch (e) { }
+
+        return tracker;
+    };
+
+    var snapshotNetTracker = function () {
+        var t = ensureNetworkTracker();
+        return {
+            httpPostCount: t.httpPostCount,
+            wsSentCount: t.wsSentCount,
+            hardFailureCount: t.hardFailures.length
+        };
+    };
+
+    var getNetDelta = function (baseline) {
+        var t = ensureNetworkTracker();
+        return (t.httpPostCount - baseline.httpPostCount) + (t.wsSentCount - baseline.wsSentCount);
+    };
+
+    var getInFlightCount = function () {
+        return ensureNetworkTracker().inFlightCount;
+    };
+
+    var hasImHardFailure = function (baseline) {
+        var t = ensureNetworkTracker();
+        return t.hardFailures.length > baseline.hardFailureCount;
+    };
 
     // ── Logging & Result Reporting ───────────────────────────────────────────
 
@@ -279,13 +442,14 @@
 
     var simulateRealClick = function (el) {
         if (!el) return;
+        var clickTarget = safeClosest(el, 'button, [role="button"], a') || el;
         try {
-            if (el.scrollIntoView) {
-                el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            if (clickTarget.scrollIntoView) {
+                clickTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             }
         } catch (e) { }
 
-        var rect = getRect(el);
+        var rect = getRect(clickTarget);
         var cx = rect.left + (rect.width / 2);
         var cy = rect.top + (rect.height / 2);
         var common = { bubbles: true, cancelable: true, clientX: cx, clientY: cy };
@@ -295,7 +459,7 @@
                 var Ctor = window[CtorName] || window.Event;
                 if (!Ctor) return null;
                 var ev = new Ctor(type, common);
-                el.dispatchEvent(ev);
+                clickTarget.dispatchEvent(ev);
                 return ev;
             } catch (e) {
                 return null;
@@ -310,11 +474,12 @@
         fire('MouseEvent', 'mouseup');
         var clickEv = fire('MouseEvent', 'click');
 
-        if ((!clickEv || !clickEv.defaultPrevented) && typeof el.click === 'function') {
+        if (!clickEv && typeof clickTarget.click === 'function') {
             try {
-                if (!clickEv) el.click();
+                clickTarget.click();
             } catch (e) { }
         }
+        return clickTarget;
     };
 
     var getRowSignature = function (el) {
@@ -396,7 +561,7 @@
 
             var rect = getRect(link);
             var inNav = Boolean(safeClosest(link, navSel));
-            var inLeftRail = rect.left >= 0 && rect.width > 0 && rect.right <= CFG.leftNavMaxX;
+            var inLeftRail = rect.left >= 0 && rect.width > 0 && rect.right <= scaled(CFG.leftNavMaxX);
 
             if (inNav || inLeftRail) {
                 addSelfHandle(handle);
@@ -484,9 +649,9 @@
             if (!isVisible(el)) continue;
 
             var rect = getRect(el);
-            if (rect.height < 28 || rect.height > 175) continue;
-            if (rect.width < 120) continue;
-            if (rect.left >= CFG.listPaneMaxX) continue;
+            if (rect.height < CFG.rowMinHeight || rect.height > scaled(CFG.rowMaxHeight)) continue;
+            if (rect.width < scaled(CFG.rowMinWidth)) continue;
+            if (rect.left >= scaled(CFG.listPaneMaxX)) continue;
 
             // Avoid adding exact duplicate element references.
             var dupRef = false;
@@ -544,7 +709,7 @@
             var sameBand = false;
             for (j = 0; j < deduped.length; j++) {
                 var prev = deduped[j];
-                if (Math.abs(prev.rect.top - item.rect.top) < 10 && Math.abs(prev.rect.left - item.rect.left) < 40) {
+                if (Math.abs(prev.rect.top - item.rect.top) < scaled(CFG.rowDedupeBandY) && Math.abs(prev.rect.left - item.rect.left) < scaled(40)) {
                     sameBand = true;
                     break;
                 }
@@ -570,9 +735,9 @@
             var c = all[i];
             if (!isVisible(c)) continue;
             var rect = getRect(c);
-            if (rect.left < 40 || rect.left >= CFG.listPaneMaxX - 100) continue;
-            if (rect.width < 180 || rect.width > 560) continue;
-            if (rect.height < 200) continue;
+            if (rect.left < scaled(40) || rect.left >= scaled(CFG.listPaneMaxX - 100)) continue;
+            if (rect.width < scaled(180) || rect.width > scaled(560)) continue;
+            if (rect.height < scaled(200)) continue;
             if (safeClosest(c, CFG.selfNavSelectors.join(', '))) continue;
 
             var children = c.children || [];
@@ -583,7 +748,7 @@
                 var ch = children[j];
                 if (!isVisible(ch)) continue;
                 var cr = getRect(ch);
-                if (cr.height < 36 || cr.height > 160 || cr.width < 160) continue;
+                if (cr.height < scaled(36) || cr.height > scaled(160) || cr.width < scaled(160)) continue;
                 var hasAvatar = safeQueryAll('img', ch).length > 0;
                 var hasText = normalizeText(ch.textContent).length > 0;
                 if (hasAvatar || hasText) {
@@ -607,13 +772,15 @@
     var updateRightPaneBoundary = function (container) {
         if (!container) return;
         var rect = getRect(container);
-        if (rect.right > 260 && rect.right < window.innerWidth - 150) {
-            rightPaneLeft = Math.max(260, rect.right - 16);
+        var minBoundary = scaled(260);
+        if (rect.right > minBoundary && rect.right < window.innerWidth - scaled(150)) {
+            rightPaneLeft = Math.max(minBoundary, rect.right - scaled(16));
         }
     };
 
     var findChatListContainer = function (rows) {
         var list = rows || chatItems;
+        var minBoundary = scaled(260);
         if (list && list.length > 0) {
             var parent = list[0].parentElement;
             while (parent && parent !== document.body) {
@@ -626,8 +793,8 @@
             }
             // Still compute boundary from first row if list doesn't overflow yet.
             var rowRect = getRect(list[0]);
-            if (rowRect.right > 260 && rowRect.right < window.innerWidth - 150) {
-                rightPaneLeft = Math.max(260, rowRect.right - 16);
+            if (rowRect.right > minBoundary && rowRect.right < window.innerWidth - scaled(150)) {
+                rightPaneLeft = Math.max(minBoundary, rowRect.right - scaled(16));
             }
         }
 
@@ -923,7 +1090,7 @@
                 var h = headers[j];
                 if (!isVisible(h)) continue;
                 var hRect = getRect(h);
-                if (hRect.left < rightPaneLeft - 30) continue;
+                if (hRect.left < rightPaneLeft - scaled(30)) continue;
 
                 var hLinks = safeQueryAll('a[href*="/@"]', h);
                 for (var l = 0; l < hLinks.length; l++) {
@@ -964,7 +1131,7 @@
             if (!isVisible(al)) continue;
             if (safeClosest(al, CFG.selfNavSelectors.join(', '))) continue;
             var alRect = getRect(al);
-            if (alRect.left >= rightPaneLeft - 20 && alRect.top >= 0 && alRect.top <= CFG.headerMaxY) {
+            if (alRect.left >= rightPaneLeft - scaled(20) && alRect.top >= 0 && alRect.top <= scaled(CFG.headerMaxY)) {
                 var alHandle = extractHandleFromHref(al.getAttribute && al.getAttribute('href'));
                 if (alHandle && !isSelfHandle(alHandle)) {
                     headerZoneLinks.push({ handle: alHandle, top: alRect.top, el: al });
@@ -991,8 +1158,8 @@
             if (safeClosest(tn, CFG.selfNavSelectors.join(', '))) continue;
             if (composer && (tn === composer || containsNode(tn, composer))) continue;
             var tr = getRect(tn);
-            if (tr.left < rightPaneLeft - 20 || tr.top < 0 || tr.top > CFG.headerMaxY) continue;
-            if (tr.height > 120) continue;
+            if (tr.left < rightPaneLeft - scaled(20) || tr.top < 0 || tr.top > scaled(CFG.headerMaxY)) continue;
+            if (tr.height > scaled(120)) continue;
             var tText = normalizeText(tn.textContent);
             if (!tText || tText.length > 120) continue;
             if (tr.top < bestTop) {
@@ -1007,7 +1174,7 @@
         if (allLinks.length === 0 && !composer) {
             var rightBlocks = safeQueryAll('main, section, [role="main"]');
             for (i = 0; i < rightBlocks.length; i++) {
-                if (getRect(rightBlocks[i]).left >= rightPaneLeft - 20) {
+                if (getRect(rightBlocks[i]).left >= rightPaneLeft - scaled(20)) {
                     fiberAnchors.push(rightBlocks[i]);
                 }
             }
@@ -1097,7 +1264,7 @@
                 el = nodes[j];
                 if (!isVisible(el)) continue;
                 rect = getRect(el);
-                if (rect.left >= rightPaneLeft - 60 || nodes.length === 1) {
+                if (rect.left >= rightPaneLeft - scaled(60) || nodes.length === 1) {
                     return el;
                 }
             }
@@ -1307,38 +1474,105 @@
     };
 
     var findSendButton = function (messageInput) {
-        var i, j, nodes, el;
+        if (!messageInput) return null;
+        var inRect = getRect(messageInput);
+        var maxDistY = scaled(CFG.composerButtonProximityY);
+        var minLeft = rightPaneLeft - scaled(60);
+        var i, j, nodes, el, br, target;
+
         for (i = 0; i < CFG.sendButtonSelectors.length; i++) {
             nodes = safeQueryAll(CFG.sendButtonSelectors[i]);
             for (j = 0; j < nodes.length; j++) {
                 el = nodes[j];
                 if (!isVisible(el)) continue;
-                if (getRect(el).left < rightPaneLeft - 60 && nodes.length > 1) continue;
-                return el;
+                if (isExcludedActionLabel(el)) continue;
+                br = getRect(el);
+                // Strictly require send button to be in the right pane AND near the composer bar.
+                if (br.left < minLeft) continue;
+                if (Math.abs(br.top - inRect.top) > maxDistY) continue;
+                target = safeClosest(el, 'button, [role="button"]') || el;
+                return target;
             }
         }
 
         // Geometric fallback: clickable button right of the composer on roughly the same row.
-        if (messageInput) {
-            var inRect = getRect(messageInput);
-            var buttons = safeQueryAll('button, [role="button"], svg');
-            var best = null;
-            var bestRight = -1;
-            for (i = 0; i < buttons.length; i++) {
-                el = buttons[i];
-                if (!isVisible(el)) continue;
-                if (isExcludedActionLabel(el)) continue;
-                var br = getRect(el);
-                if (br.left >= inRect.right - 100 && Math.abs(br.top - inRect.top) <= 100 && br.width <= 80) {
-                    if (br.right > bestRight) {
-                        bestRight = br.right;
-                        best = el;
-                    }
+        var buttons = safeQueryAll('button, [role="button"], svg');
+        var best = null;
+        var bestRight = -1;
+        for (i = 0; i < buttons.length; i++) {
+            el = buttons[i];
+            if (!isVisible(el)) continue;
+            if (isExcludedActionLabel(el)) continue;
+            br = getRect(el);
+            if (br.left >= inRect.right - scaled(100) && Math.abs(br.top - inRect.top) <= scaled(120) && br.width <= scaled(100)) {
+                if (br.right > bestRight) {
+                    bestRight = br.right;
+                    best = safeClosest(el, 'button, [role="button"]') || el;
                 }
             }
-            if (best) return best;
         }
-        return null;
+        return best;
+    };
+
+    var countMatchingChatBubbles = function (messageInput, targetText) {
+        var needle = normalizeText(targetText).toLowerCase();
+        if (!needle || !messageInput) return 0;
+
+        var inRect = getRect(messageInput);
+        var minLeft = rightPaneLeft - scaled(20);
+        var minTop = scaled(80);
+        var maxBottom = inRect.top + scaled(30);
+        var nodes = safeQueryAll('p, span, div');
+        var matches = [];
+
+        for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (!isVisible(el)) continue;
+            if (el === messageInput || containsNode(el, messageInput) || containsNode(messageInput, el)) continue;
+            var r = getRect(el);
+            if (r.left < minLeft || r.top < minTop || r.bottom > maxBottom) continue;
+            var txt = normalizeText(el.textContent).toLowerCase();
+            if (!txt || txt.indexOf(needle) === -1) continue;
+            matches.push(el);
+        }
+
+        // Keep only leaf-most matching nodes so 1 outgoing bubble counts as 1.
+        var count = 0;
+        for (var a = 0; a < matches.length; a++) {
+            var hasMatchingChild = false;
+            for (var b = 0; b < matches.length; b++) {
+                if (a !== b && containsNode(matches[a], matches[b])) {
+                    hasMatchingChild = true;
+                    break;
+                }
+            }
+            if (!hasMatchingChild) count++;
+        }
+        return count;
+    };
+
+    var hasVisibleSendFailureBadge = function (messageInput) {
+        var inRect = getRect(messageInput);
+        var failSelectors = [
+            '[data-e2e*="fail"]',
+            '[data-e2e*="retry"]',
+            '[data-e2e*="error"]',
+            '[aria-label*="Failed"]',
+            '[aria-label*="Resend"]',
+            '[aria-label*="Try again"]'
+        ];
+        for (var i = 0; i < failSelectors.length; i++) {
+            var nodes = safeQueryAll(failSelectors[i]);
+            for (var j = 0; j < nodes.length; j++) {
+                var el = nodes[j];
+                if (!isVisible(el)) continue;
+                var r = getRect(el);
+                if (r.left >= rightPaneLeft && r.top >= scaled(80) && r.bottom <= inRect.top + scaled(40)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     };
 
     var dispatchEnterKey = function (messageInput) {
@@ -1357,35 +1591,85 @@
         } catch (e) { }
     };
 
+    var describeElement = function (el) {
+        if (!el) return 'null';
+        var r = getRect(el);
+        var e2e = (el.getAttribute && el.getAttribute('data-e2e')) || '';
+        var aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
+        return '<' + String(el.tagName || '').toLowerCase() +
+            (e2e ? ' data-e2e="' + e2e + '"' : '') +
+            (aria ? ' aria-label="' + aria + '"' : '') +
+            ' rect=(' + Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + 'x' + Math.round(r.height) + ')>';
+    };
+
     var sendMessageAndVerify = function (messageInput) {
+        var bubblesBefore = countMatchingChatBubbles(messageInput, message);
+        var netBaseline = snapshotNetTracker();
         var sendBtn = findSendButton(messageInput);
+        var clickedTarget = null;
+
         if (sendBtn) {
-            log('[SEND] Clicking send button...');
-            simulateRealClick(sendBtn);
+            log('[SEND] Button: ' + describeElement(sendBtn));
+            clickedTarget = simulateRealClick(sendBtn);
         } else {
-            log('[SEND] Send button not found, pressing Enter...');
+            log('[SEND] Send button not found in composer zone, pressing Enter...');
             dispatchEnterKey(messageInput);
         }
 
         var elapsed = 0;
+        var nativeClickTried = false;
         var enterTried = !sendBtn;
+        var clearedAtElapsed = -1;
 
         var verifyPoll = function () {
             var remaining = getComposerText(messageInput).trim();
-            if (remaining.length === 0) {
-                log('[SEND] Confirmed — composer cleared');
-                reportSuccess();
-                return;
+            var composerCleared = remaining.length === 0;
+            var newBubbles = countMatchingChatBubbles(messageInput, message) - bubblesBefore;
+            var netDelta = getNetDelta(netBaseline);
+            var inFlight = getInFlightCount();
+
+            if (!composerCleared && clickedTarget && !nativeClickTried && elapsed >= CFG.nativeClickFallbackDelayMs) {
+                nativeClickTried = true;
+                if (typeof clickedTarget.click === 'function') {
+                    log('[SEND] Composer still has text, trying native button.click()...');
+                    try { clickedTarget.click(); } catch (e) { }
+                }
             }
 
-            if (!enterTried && elapsed >= CFG.enterFallbackDelayMs) {
+            if ((!composerCleared || (newBubbles <= 0 && netDelta <= 0)) && !enterTried && elapsed >= CFG.enterFallbackDelayMs) {
                 enterTried = true;
-                log('[SEND] Composer still has text, retrying with Enter...');
+                log('[SEND] No delivery signal yet, focusing composer and pressing Enter...');
+                focusAndPlaceCaret(messageInput);
                 dispatchEnterKey(messageInput);
             }
 
-            if (elapsed >= CFG.sendVerifyTimeoutMs) {
-                reportError('Send not confirmed — message remained in input box');
+            if (composerCleared && (newBubbles > 0 || netDelta > 0)) {
+                if (clearedAtElapsed < 0) {
+                    clearedAtElapsed = elapsed;
+                    log('[SEND] Composer cleared with signal (newBubbles=' + newBubbles + ', netPackets=' + netDelta + ', inFlight=' + inFlight + ') — waiting for settle...');
+                }
+                var settledMs = elapsed - clearedAtElapsed;
+                if (settledMs >= CFG.sendSettleMs && (inFlight === 0 || elapsed >= CFG.sendVerifyTimeoutMs - 500 || settledMs >= 4000)) {
+                    if (hasVisibleSendFailureBadge(messageInput) || hasImHardFailure(netBaseline)) {
+                        reportError('TikTok failed to deliver message (send error indicator detected)');
+                        return;
+                    }
+                    log('[SEND] Delivery confirmed (newBubbles=' + newBubbles + ', netPackets=' + netDelta + ', settleMs=' + settledMs + ')');
+                    reportSuccess();
+                    return;
+                }
+            }
+
+            var maxTimeout = clearedAtElapsed >= 0
+                ? Math.min(11500, Math.max(CFG.sendVerifyTimeoutMs, clearedAtElapsed + 4000))
+                : CFG.sendVerifyTimeoutMs;
+
+            if (elapsed >= maxTimeout) {
+                if (!composerCleared) {
+                    reportError('Send not confirmed — message remained in input box');
+                } else {
+                    reportError('Send not confirmed — composer cleared without outgoing bubble or network request');
+                }
                 return;
             }
 
@@ -1568,8 +1852,9 @@
         }
 
         dumpEnvironment();
+        ensureNetworkTracker();
         harvestSelfHandles();
-        log('[INIT] Target (' + (isGroup ? 'group' : 'dm') + '): ' + userName);
+        log('[INIT] Target (' + (isGroup ? 'group' : 'dm') + '): ' + userName + ' | vpScale=' + vpScale.toFixed(2));
 
         // Pre-check: if target chat is already open from previous step in same SPA session.
         var preId = resolveActiveChatIdentity();

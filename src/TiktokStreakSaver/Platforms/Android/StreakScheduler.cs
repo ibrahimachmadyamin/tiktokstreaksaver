@@ -16,6 +16,7 @@ namespace TiktokStreakSaver.Platforms.Android;
 public static class StreakScheduler
 {
     public const string ExtraTargetFriendIds = "target_friend_ids";
+    public const string ExtraIgnoreCooldown = "ignore_cooldown";
     private const int AlarmRequestCode = 1001;
 
     /// <summary>
@@ -230,8 +231,9 @@ public static class StreakScheduler
 
     /// <summary>
     /// Run the service immediately. Returns false if automation is already running.
+    /// When <paramref name="ignoreCooldown"/> is true, enabled friends already marked sent today are included again.
     /// </summary>
-    public static bool RunNow(Context context)
+    public static bool RunNow(Context context, bool ignoreCooldown = false)
     {
         if (StreakService.IsRunning)
             return false;
@@ -244,6 +246,8 @@ public static class StreakScheduler
         }
 
         var serviceIntent = new Intent(context, typeof(StreakService));
+        if (ignoreCooldown)
+            serviceIntent.PutExtra(ExtraIgnoreCooldown, true);
 
         if (Build.VERSION.SdkInt >= BuildVersionCodes.O)
             context.StartForegroundService(serviceIntent);

@@ -33,6 +33,7 @@ public class StreakService : Service
     private int _currentFriendIndex;
     private StreakRunResult? _runResult;
     private HashSet<string>? _targetFriendIds;
+    private bool _ignoreCooldown;
     private PowerManager.WakeLock? _wakeLock;
     private string _baseScript = string.Empty;
     private string? _scriptConfigJson;
@@ -186,6 +187,7 @@ public class StreakService : Service
             ? null
             : targetIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToHashSet(StringComparer.Ordinal);
+        _ignoreCooldown = intent?.GetBooleanExtra(StreakScheduler.ExtraIgnoreCooldown, false) ?? false;
         _isCancelRequested = false;
 
         // Start the WebView automation on main thread
@@ -363,6 +365,7 @@ public class StreakService : Service
             foreach (var friend in allEnabled)
             {
                 if (!isTargetedRetry &&
+                    !_ignoreCooldown &&
                     friend.LastMessageSent.HasValue &&
                     friend.LastMessageSent.Value.Date == today)
                 {
@@ -493,6 +496,11 @@ public class StreakService : Service
     {
         _mainHandler?.Post(() =>
         {
+            try
+            {
+                CookieManager.Instance?.Flush();
+            }
+            catch { }
             _webView?.StopLoading();
             _webView?.Destroy();
             _webView = null;
@@ -828,7 +836,11 @@ public class StreakService : Service
             _mainHandler?.PostDelayed(ProcessNextFriend, 3000);
         }
         else
-            _mainHandler?.PostDelayed(ProcessNextFriend, 1000);
+        {
+            // Give TikTok's async IM request/WebSocket extra breathing room before tearing down WebView.
+            AppLog("SYSTEM", "-", "Waiting 3.5s for final network delivery before closing WebView...");
+            _mainHandler?.PostDelayed(ProcessNextFriend, 3500);
+        }
     }
 
     private PendingIntent CreateMainActivityPendingIntent()
