@@ -714,23 +714,37 @@ test('Scenario 6: Unconfirmed send (composer stays populated) reports failure in
     assert.ok(result.error.toLowerCase().includes('not confirmed'), `Unexpected error: ${result.error}`);
 });
 
-test('Scenario 7: High-DPI 5400x3037 false-positive guard (composer clears with NO bubble and NO network request)', () => {
+test('Scenario 7: High-DPI 5400x3037 CSS-pixel rows (304px wide) + inbox exclusion + telemetry/WS noise guard', () => {
     const { result, logs } = createEnv({
         viewportWidth: 5400,
         viewportHeight: 3037,
         target: { userName: 'ngapajal', message: 'Hey! Keeping our streak alive!', isGroup: false },
-        setupDom: ({ body }) => {
-            const listWrap = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-list' }, { left: 500, top: 0, width: 900, height: 2400 });
-            const row = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-item' }, { left: 520, top: 180, width: 820, height: 180 });
-            const rightHeader = new FakeElement('div', {}, { left: 1500, top: 40, width: 3600, height: 140 });
-            const headerLink = new FakeElement('a', { href: '/@initial' }, { left: 1600, top: 70, width: 400, height: 60 });
+        setupDom: ({ body, window }) => {
+            window.WebSocket = function () { };
+            window.WebSocket.prototype.send = () => { };
+            const ws = new window.WebSocket();
+            window.fetch = () => ({ then: (cb) => { if (cb) cb({ status: 200 }); return { then: () => ({ catch: () => { } }) }; } });
+
+            // Notification drawer link inside inbox-list-item MUST NOT be added to selfHandles!
+            const inboxItem = new FakeElement('div', { 'data-e2e': 'inbox-list-item' }, { left: 80, top: 200, width: 280, height: 60 });
+            inboxItem.appendChild(new FakeElement('a', { href: '/@lego_mlbb' }, { left: 100, top: 210, width: 120, height: 30 }));
+            body.appendChild(inboxItem);
+
+            // Real TikTok CSS pixel dimensions (SetInitialScale(100)): 304px wide conversation row even on 5400x3037!
+            const listWrap = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-list' }, { left: 240, top: 0, width: 320, height: 900 });
+            const row = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-item' }, { left: 248, top: 120, width: 304, height: 72 });
+            const rightHeader = new FakeElement('div', {}, { left: 560, top: 20, width: 1200, height: 64 });
+            const headerLink = new FakeElement('a', { href: '/@initial' }, { left: 600, top: 36, width: 200, height: 28 });
             rightHeader.appendChild(headerLink);
 
-            const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 1520, top: 2700, width: 3000, height: 120 });
-            const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 4600, top: 2710, width: 140, height: 100 });
-            // Simulate exact false-positive bug: input clears, NO outgoing bubble, NO fetch/XHR/WS packet!
+            const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 580, top: 960, width: 900, height: 44 });
+            const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 1500, top: 964, width: 44, height: 36 });
+            // Simulate exact false-positive + telemetry noise: input clears, telemetry POST + WS ping fire, NO bubble, NO im send POST!
             sendBtn.onClick = () => {
                 composer.textContent = '';
+                window.fetch('https://mcs-sg.tiktokv.com/v1/list', { method: 'POST' });
+                window.fetch('https://im-api-sg.tiktok.com/v2/message/get_by_user_init', { method: 'POST' });
+                ws.send('heartbeat');
             };
             row.onClick = () => {
                 headerLink.setAttribute('href', '/@ngapajal');
@@ -745,12 +759,13 @@ test('Scenario 7: High-DPI 5400x3037 false-positive guard (composer clears with 
         }
     });
 
-    assert.equal(result.success, false, `Must reject false-positive clear! Logs:\n${logs.join('\n')}`);
-    assert.ok(result.error.toLowerCase().includes('without outgoing bubble or network request'), `Unexpected error: ${result.error}`);
-    assert.ok(logs.some(l => l.includes('vpScale=2.81')), 'Should detect high-DPI scale factor');
+    assert.equal(result.success, false, `Must reject false-positive clear with only telemetry/WS noise! Logs:\n${logs.join('\n')}`);
+    assert.ok(result.error.toLowerCase().includes('without outgoing bubble or im send request'), `Unexpected error: ${result.error}`);
+    assert.ok(logs.some(l => l.includes('1 rows via primary: [data-e2e="dm-new-conversation-item"]')), `304px row on 5400px viewport must be found! Logs:\n${logs.join('\n')}`);
+    assert.ok(!logs.some(l => l.includes('lego_mlbb')), 'Notification inbox link lego_mlbb must NOT be blacklisted as self');
 });
 
-test('Scenario 8: High-DPI 5400x3037 async fetch + outgoing bubble waits for settle and confirms delivery', () => {
+test('Scenario 8: High-DPI 5400x3037 CSS-pixel rows + real IM send fetch + outgoing bubble confirms delivery', () => {
     let fetchFinishedAt = -1;
     let settledLogFound = false;
 
@@ -775,13 +790,13 @@ test('Scenario 8: High-DPI 5400x3037 async fetch + outgoing bubble waits for set
                 return p;
             };
 
-            const listWrap = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-list' }, { left: 500, top: 0, width: 900, height: 2400 });
-            const row = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-item' }, { left: 520, top: 180, width: 820, height: 180 });
-            const rightHeader = new FakeElement('div', {}, { left: 1500, top: 40, width: 3600, height: 140 });
-            const headerLink = new FakeElement('a', { href: '/@initial' }, { left: 1600, top: 70, width: 400, height: 60 });
+            const listWrap = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-list' }, { left: 240, top: 0, width: 320, height: 900 });
+            const row = new FakeElement('div', { 'data-e2e': 'dm-new-conversation-item' }, { left: 248, top: 120, width: 304, height: 72 });
+            const rightHeader = new FakeElement('div', {}, { left: 560, top: 20, width: 1200, height: 64 });
+            const headerLink = new FakeElement('a', { href: '/@initial' }, { left: 600, top: 36, width: 200, height: 28 });
             rightHeader.appendChild(headerLink);
 
-            const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 1520, top: 2700, width: 3000, height: 120 });
+            const composer = new FakeElement('div', { contenteditable: 'true', role: 'textbox' }, { left: 580, top: 960, width: 900, height: 44 });
             composer['__reactFiber$draft'] = {
                 stateNode: {
                     editor: {},
@@ -792,14 +807,14 @@ test('Scenario 8: High-DPI 5400x3037 async fetch + outgoing bubble waits for set
                 },
                 return: null
             };
-            const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 4600, top: 2710, width: 140, height: 100 });
+            const sendBtn = new FakeElement('button', { 'aria-label': 'Send' }, { left: 1500, top: 964, width: 44, height: 36 });
             sendBtn.onClick = () => {
                 const txt = composer.textContent.trim();
                 composer.textContent = '';
-                const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 2600, top: 1800, width: 1200, height: 120 });
+                const bubble = new FakeElement('div', { 'data-e2e': 'message-item' }, { left: 900, top: 700, width: 320, height: 44 });
                 bubble.textContent = txt;
                 body.appendChild(bubble);
-                window.fetch('https://www.tiktok.com/api/im/message/send', { method: 'POST' });
+                window.fetch('https://im-api-sg.tiktok.com/v1/message/send', { method: 'POST' });
             };
             row.onClick = () => {
                 headerLink.setAttribute('href', '/@ngapajal');
@@ -814,11 +829,11 @@ test('Scenario 8: High-DPI 5400x3037 async fetch + outgoing bubble waits for set
         }
     });
 
-    settledLogFound = logs.some(l => l.includes('[SEND] Delivery confirmed') && l.includes('newBubbles=1') && l.includes('netPackets=1'));
+    settledLogFound = logs.some(l => l.includes('[SEND] Delivery confirmed') && l.includes('newBubbles=1') && l.includes('imHttp=1'));
     assert.equal(result.success, true, `Expected delivery success, got: ${JSON.stringify(result)}\nLogs:\n${logs.join('\n')}`);
     assert.ok(fetchFinishedAt > 0, 'Async fetch should have completed before reporting success');
-    assert.ok(settledLogFound, `Expected bubble+network confirmation log! Logs:\n${logs.join('\n')}`);
-    assert.ok(logs.some(l => l.includes('[NET] fetch done HTTP 200')), 'Tracker should log HTTP 200 completion');
+    assert.ok(settledLogFound, `Expected bubble+IM HTTP confirmation log! Logs:\n${logs.join('\n')}`);
+    assert.ok(logs.some(l => l.includes('[NET] im-send fetch done HTTP 200')), 'Tracker should log IM send HTTP 200 completion');
 });
 
 // ── Runner ───────────────────────────────────────────────────────────────────

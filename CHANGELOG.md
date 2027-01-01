@@ -2,6 +2,22 @@
 
 All notable changes to this enhanced Android edition of Streak Saver are documented here.
 
+## [1.0.2] - 2027-01-01
+
+### Fixed
+
+- **CSS-pixel geometry regression on high-DPI WebView (`Engine v4`)**:
+  - Removed erroneous `vpScale` (`window.innerWidth / 1920`) multiplication from CSS-pixel `getBoundingClientRect()` thresholds — fixed `No chat items found after 22s wait` when TikTok's fixed-width `~304px` conversation rows were rejected on `5400x3037` viewports at 100% CSS zoom.
+  - Exact Tier 1 DM selectors (`dm-new-conversation-item`, `conversation-item`, `chat-list-item`) are no longer filtered by `listPaneMaxX` and now emit `[FIND-WARN]` geometry diagnostics if zero nodes pass.
+  - Excluded `[data-e2e*="inbox"]` notification drawer links from `selfHandles` (prevents notification usernames from being blacklisted as self) and logged `[SELF]` only when new handles are discovered.
+  - Filtered telemetry/read noise (`monitor_browser`, `mcs-sg`, `mssdk-sg`, `get_by_user_init`, idle WebSocket heartbeats) out of the network tracker; delivery confirmation now requires a new outgoing chat bubble or an explicit IM `message/send` HTTP POST.
+  - Expanded diagnostic `data-e2e` sample output from 25 to 60 unique attributes.
+- **Login WebView lifecycle**:
+  - Removed process-global `WebView.PauseTimers()` call from `TikTokWebViewHelper.TearDownLoginWebView`, which froze JavaScript timers across the entire app process after closing `LoginPage` once.
+  - Explicitly call `OnResume()` and `ResumeTimers()` and enable `JavaScriptCanOpenWindowsAutomatically` in `ConfigureAndroidWebView`.
+  - Allowed `about:`, `blob:`, and `data:` internal schemes in `LoginPage.OnWebViewNavigating` while continuing to block external app deep-link schemes (`snssdk://`, `intent://`, `tiktok://`, etc.).
+  - Upgraded **Refresh** to resume timers and clear stale cache, and added a **Reset** button on `LoginPage` to wipe wedged login cookies/cache and reload cleanly.
+
 ## [1.0.1] - 2026-12-30
 
 ### Fixed

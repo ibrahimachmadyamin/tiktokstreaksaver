@@ -1,11 +1,11 @@
-// TikTok Streak Saver — Automation Engine v3
-// Multi-layered, DPI-scaled, network/bubble-verified DOM + React Fiber automation script for TikTok Web DM.
+// TikTok Streak Saver — Automation Engine v4
+// Multi-layered, CSS-pixel-accurate, strict IM-send/bubble-verified DOM + React Fiber automation script for TikTok Web DM.
 // NOTE: Compatible with remote hot-patching via window.__STREAK_TARGET__ and window.__STREAK_CONFIG__.
 
 (function () {
     'use strict';
 
-    var ENGINE_VERSION = 3;
+    var ENGINE_VERSION = 4;
     var runId = (window.__STREAK_RUN_ID__ || 0) + 1;
     window.__STREAK_RUN_ID__ = runId;
 
@@ -61,13 +61,13 @@
         sendSettleMs: 2200,
         nativeClickFallbackDelayMs: 600,
         enterFallbackDelayMs: 1200,
-        composerButtonProximityY: 240,
+        composerButtonProximityY: 260,
         leftNavMaxX: 200,
-        listPaneMaxX: 760,
-        headerMaxY: 240,
+        listPaneMaxX: 900,
+        headerMaxY: 260,
         rowMinHeight: 28,
-        rowMaxHeight: 190,
-        rowMinWidth: 120,
+        rowMaxHeight: 220,
+        rowMinWidth: 110,
         rowDedupeBandY: 10,
         rowSelectorsPrimary: [
             '[data-e2e="dm-new-conversation-item"]',
@@ -172,36 +172,36 @@
     var checkedRowKeys = {};
     var selfHandles = {};
     var newItemsFound = 0;
-    var getViewportScale = function () {
-        var w = (window && window.innerWidth) ? window.innerWidth : 1920;
-        return Math.max(1, w / 1920);
-    };
-
-    var vpScale = getViewportScale();
-    var scaled = function (px) {
-        return Math.round(px * vpScale);
-    };
-
-    var rightPaneLeft = scaled(480);
+    var rightPaneLeft = 480;
     var lastOpenedSignature = '';
     var listContainerCache = null;
 
-    // ── Non-Invasive Outbound Network & WebSocket Tracker ────────────────────
+    // ── Non-Invasive Outbound IM Send & WebSocket Tracker ────────────────────
 
     var ensureNetworkTracker = function () {
-        if (window.__STREAK_NET_TRACKER__) return window.__STREAK_NET_TRACKER__;
-
-        var tracker = {
+        var existing = window.__STREAK_NET_TRACKER__;
+        if (existing && existing.version === 4) return existing;
+        // Re-wrap cleanly if an older Engine v3 tracker was installed on this page session.
+        var tracker = existing || {
             httpPostCount: 0,
             wsSentCount: 0,
             inFlightCount: 0,
             hardFailures: [],
             events: []
         };
+        tracker.version = 4;
+        tracker.imSendPostCount = tracker.imSendPostCount || 0;
+        tracker.wsSendActiveWindow = false;
         window.__STREAK_NET_TRACKER__ = tracker;
 
-        var isImEndpoint = function (url) {
-            return /\/im\/|message|send|frontier|tiktokv|conversation|dm/i.test(String(url || ''));
+        var isNoiseEndpoint = function (url) {
+            return /monitor_browser|mcs[-.]|mon[-.]|mssdk|get_by_user|screen_time|app_open_times|popup\/display|eligibility|collect\/batch|web\/report/i.test(String(url || ''));
+        };
+
+        var isImSendEndpoint = function (url) {
+            var u = String(url || '');
+            if (isNoiseEndpoint(u)) return false;
+            return /(im-api[^/]*\/v\d+\/message\/send|\/api\/im\/.*send|\/im\/.*send|\/message\/send|send_message)/i.test(u);
         };
 
         var pushEvent = function (msg) {
@@ -210,117 +210,140 @@
             log(msg);
         };
 
-        try {
-            if (typeof window.fetch === 'function') {
-                var origFetch = window.fetch;
-                window.fetch = function () {
-                    var args = arguments;
-                    var req = args[0];
-                    var opts = args[1] || {};
-                    var url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
-                    var method = String((opts && opts.method) || (req && req.method) || 'GET').toUpperCase();
-                    var trackIt = (method === 'POST' || method === 'PUT') && isImEndpoint(url);
+        if (!window.__STREAK_NET_WRAPPED_V4__) {
+            window.__STREAK_NET_WRAPPED_V4__ = true;
 
-                    if (trackIt) {
-                        tracker.httpPostCount++;
-                        tracker.inFlightCount++;
-                        pushEvent('[NET] fetch start ' + method + ' ' + String(url).substring(0, 80));
-                    }
+            try {
+                if (typeof window.fetch === 'function') {
+                    var origFetch = window.fetch.__streakOrig || window.fetch;
+                    var wrappedFetch = function () {
+                        var args = arguments;
+                        var req = args[0];
+                        var opts = args[1] || {};
+                        var url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
+                        var method = String((opts && opts.method) || (req && req.method) || 'GET').toUpperCase();
+                        var trackIt = (method === 'POST' || method === 'PUT') && isImSendEndpoint(url);
 
-                    var promise = origFetch.apply(this, args);
-                    if (trackIt && promise && typeof promise.then === 'function') {
-                        promise.then(function (resp) {
-                            tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
-                            var status = resp && typeof resp.status === 'number' ? resp.status : 0;
-                            if (status >= 400) {
-                                tracker.hardFailures.push('HTTP ' + status + ' ' + String(url).substring(0, 60));
-                                pushEvent('[NET] fetch fail HTTP ' + status);
-                            } else {
-                                pushEvent('[NET] fetch done HTTP ' + status);
-                                try {
-                                    if (resp && typeof resp.clone === 'function') {
-                                        resp.clone().json().then(function (json) {
-                                            if (json && typeof json.status_code === 'number' && json.status_code !== 0) {
-                                                tracker.hardFailures.push('status_code=' + json.status_code);
-                                                pushEvent('[NET] fetch IM error status_code=' + json.status_code);
-                                            }
-                                        }).catch(function () { });
-                                    }
-                                } catch (e) { }
-                            }
-                        }, function (err) {
-                            tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
-                            tracker.hardFailures.push('Network error: ' + (err && err.message ? err.message : 'fetch rejected'));
-                            pushEvent('[NET] fetch rejected');
-                        });
-                    }
-                    return promise;
-                };
-            }
-        } catch (e) { }
-
-        try {
-            if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
-                var origOpen = window.XMLHttpRequest.prototype.open;
-                var origSend = window.XMLHttpRequest.prototype.send;
-                window.XMLHttpRequest.prototype.open = function (method, url) {
-                    this.__streakMethod = String(method || 'GET').toUpperCase();
-                    this.__streakUrl = String(url || '');
-                    return origOpen.apply(this, arguments);
-                };
-                window.XMLHttpRequest.prototype.send = function () {
-                    var xhr = this;
-                    var method = xhr.__streakMethod || 'GET';
-                    var url = xhr.__streakUrl || '';
-                    var trackIt = (method === 'POST' || method === 'PUT') && isImEndpoint(url);
-                    if (trackIt) {
-                        tracker.httpPostCount++;
-                        tracker.inFlightCount++;
-                        pushEvent('[NET] xhr start ' + method + ' ' + url.substring(0, 80));
-                        var onDone = function () {
-                            tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
-                            if (xhr.status >= 400) {
-                                tracker.hardFailures.push('XHR HTTP ' + xhr.status);
-                                pushEvent('[NET] xhr fail HTTP ' + xhr.status);
-                            } else {
-                                pushEvent('[NET] xhr done HTTP ' + xhr.status);
-                            }
-                        };
-                        if (typeof xhr.addEventListener === 'function') {
-                            xhr.addEventListener('loadend', onDone, { once: true });
+                        if (trackIt) {
+                            tracker.httpPostCount++;
+                            tracker.imSendPostCount++;
+                            tracker.inFlightCount++;
+                            pushEvent('[NET] im-send fetch start ' + method + ' ' + String(url).substring(0, 80));
                         }
-                    }
-                    return origSend.apply(this, arguments);
-                };
-            }
-        } catch (e) { }
 
-        try {
-            if (typeof window.WebSocket === 'function' && window.WebSocket.prototype && typeof window.WebSocket.prototype.send === 'function') {
-                var origWsSend = window.WebSocket.prototype.send;
-                window.WebSocket.prototype.send = function () {
-                    tracker.wsSentCount++;
-                    pushEvent('[NET] ws frame sent (#' + tracker.wsSentCount + ')');
-                    return origWsSend.apply(this, arguments);
-                };
-            }
-        } catch (e) { }
+                        var promise = origFetch.apply(this, args);
+                        if (trackIt && promise && typeof promise.then === 'function') {
+                            promise.then(function (resp) {
+                                tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
+                                var status = resp && typeof resp.status === 'number' ? resp.status : 0;
+                                if (status >= 400) {
+                                    tracker.hardFailures.push('HTTP ' + status + ' ' + String(url).substring(0, 60));
+                                    pushEvent('[NET] im-send fetch fail HTTP ' + status);
+                                } else {
+                                    pushEvent('[NET] im-send fetch done HTTP ' + status);
+                                    try {
+                                        if (resp && typeof resp.clone === 'function') {
+                                            resp.clone().json().then(function (json) {
+                                                if (json && typeof json.status_code === 'number' && json.status_code !== 0) {
+                                                    tracker.hardFailures.push('status_code=' + json.status_code);
+                                                    pushEvent('[NET] im-send error status_code=' + json.status_code);
+                                                }
+                                            }).catch(function () { });
+                                        }
+                                    } catch (e) { }
+                                }
+                            }, function (err) {
+                                tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
+                                tracker.hardFailures.push('Network error: ' + (err && err.message ? err.message : 'fetch rejected'));
+                                pushEvent('[NET] im-send fetch rejected');
+                            });
+                        }
+                        return promise;
+                    };
+                    wrappedFetch.__streakOrig = origFetch;
+                    window.fetch = wrappedFetch;
+                }
+            } catch (e) { }
+
+            try {
+                if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
+                    var origOpen = window.XMLHttpRequest.prototype.open.__streakOrig || window.XMLHttpRequest.prototype.open;
+                    var origSend = window.XMLHttpRequest.prototype.send.__streakOrig || window.XMLHttpRequest.prototype.send;
+                    var wrappedOpen = function (method, url) {
+                        this.__streakMethod = String(method || 'GET').toUpperCase();
+                        this.__streakUrl = String(url || '');
+                        return origOpen.apply(this, arguments);
+                    };
+                    var wrappedSend = function () {
+                        var xhr = this;
+                        var method = xhr.__streakMethod || 'GET';
+                        var url = xhr.__streakUrl || '';
+                        var trackIt = (method === 'POST' || method === 'PUT') && isImSendEndpoint(url);
+                        if (trackIt) {
+                            tracker.httpPostCount++;
+                            tracker.imSendPostCount++;
+                            tracker.inFlightCount++;
+                            pushEvent('[NET] im-send xhr start ' + method + ' ' + url.substring(0, 80));
+                            var onDone = function () {
+                                tracker.inFlightCount = Math.max(0, tracker.inFlightCount - 1);
+                                if (xhr.status >= 400) {
+                                    tracker.hardFailures.push('XHR HTTP ' + xhr.status);
+                                    pushEvent('[NET] im-send xhr fail HTTP ' + xhr.status);
+                                } else {
+                                    pushEvent('[NET] im-send xhr done HTTP ' + xhr.status);
+                                }
+                            };
+                            if (typeof xhr.addEventListener === 'function') {
+                                xhr.addEventListener('loadend', onDone, { once: true });
+                            }
+                        }
+                        return origSend.apply(this, arguments);
+                    };
+                    wrappedOpen.__streakOrig = origOpen;
+                    wrappedSend.__streakOrig = origSend;
+                    window.XMLHttpRequest.prototype.open = wrappedOpen;
+                    window.XMLHttpRequest.prototype.send = wrappedSend;
+                }
+            } catch (e) { }
+
+            try {
+                if (typeof window.WebSocket === 'function' && window.WebSocket.prototype && typeof window.WebSocket.prototype.send === 'function') {
+                    var origWsSend = window.WebSocket.prototype.send.__streakOrig || window.WebSocket.prototype.send;
+                    var wrappedWsSend = function () {
+                        if (tracker.wsSendActiveWindow) {
+                            tracker.wsSentCount++;
+                            pushEvent('[NET] ws frame sent during send window (#' + tracker.wsSentCount + ')');
+                        }
+                        return origWsSend.apply(this, arguments);
+                    };
+                    wrappedWsSend.__streakOrig = origWsSend;
+                    window.WebSocket.prototype.send = wrappedWsSend;
+                }
+            } catch (e) { }
+        }
 
         return tracker;
+    };
+
+    var setWsSendWindow = function (active) {
+        ensureNetworkTracker().wsSendActiveWindow = Boolean(active);
     };
 
     var snapshotNetTracker = function () {
         var t = ensureNetworkTracker();
         return {
-            httpPostCount: t.httpPostCount,
+            imSendPostCount: t.imSendPostCount,
             wsSentCount: t.wsSentCount,
             hardFailureCount: t.hardFailures.length
         };
     };
 
-    var getNetDelta = function (baseline) {
-        var t = ensureNetworkTracker();
-        return (t.httpPostCount - baseline.httpPostCount) + (t.wsSentCount - baseline.wsSentCount);
+    var getImHttpSendDelta = function (baseline) {
+        return ensureNetworkTracker().imSendPostCount - baseline.imSendPostCount;
+    };
+
+    var getWsSendDelta = function (baseline) {
+        return ensureNetworkTracker().wsSentCount - baseline.wsSentCount;
     };
 
     var getInFlightCount = function () {
@@ -510,7 +533,7 @@
         }
         log('[DATA-E2E] Elements: ' + nodes.length + ', Unique: ' + keys.length);
         if (keys.length > 0) {
-            log('[DATA-E2E] Sample: ' + keys.slice(0, 25).join(', '));
+            log('[DATA-E2E] Sample: ' + keys.slice(0, 60).join(', '));
         }
     };
 
@@ -531,11 +554,14 @@
     // ── Self-Handle Exclusion ────────────────────────────────────────────────
 
     var addSelfHandle = function (value) {
-        if (!value) return;
+        if (!value) return false;
         var clean = String(value).trim();
         if (clean.charAt(0) === '@') clean = clean.substring(1);
-        if (!clean || clean.length < 2) return;
-        selfHandles[clean.toLowerCase()] = true;
+        if (!clean || clean.length < 2) return false;
+        var key = clean.toLowerCase();
+        if (selfHandles[key]) return false;
+        selfHandles[key] = true;
+        return true;
     };
 
     var isSelfHandle = function (value) {
@@ -546,14 +572,15 @@
     };
 
     var harvestSelfHandles = function () {
+        var addedAny = false;
         // 1. Scan explicit left-nav / side-nav containers and links strictly inside the left rail.
         var navSel = CFG.selfNavSelectors.join(', ');
-        var convListSel = '[data-e2e*="conversation"], [data-e2e*="chat-list"], [data-e2e*="chat-item"]';
+        var excludeSel = '[data-e2e*="conversation"], [data-e2e*="chat-list"], [data-e2e*="chat-item"], [data-e2e*="inbox"]';
         var profileLinks = safeQueryAll('a[href*="/@"]');
         for (var i = 0; i < profileLinks.length; i++) {
             var link = profileLinks[i];
-            // Never treat a friend link inside the conversation list as the logged-in user!
-            if (safeClosest(link, convListSel)) continue;
+            // Never treat friend links inside conversation lists or notification drawers as self.
+            if (safeClosest(link, excludeSel)) continue;
 
             var href = link.getAttribute ? link.getAttribute('href') : '';
             var handle = extractHandleFromHref(href);
@@ -561,10 +588,10 @@
 
             var rect = getRect(link);
             var inNav = Boolean(safeClosest(link, navSel));
-            var inLeftRail = rect.left >= 0 && rect.width > 0 && rect.right <= scaled(CFG.leftNavMaxX);
+            var inLeftRail = rect.left >= 0 && rect.width > 0 && rect.right <= CFG.leftNavMaxX;
 
             if (inNav || inLeftRail) {
-                addSelfHandle(handle);
+                if (addSelfHandle(handle)) addedAny = true;
             }
         }
 
@@ -575,9 +602,9 @@
             var appCtx = defaultScope && defaultScope['webapp.app-context'];
             var u = appCtx && appCtx.user;
             if (u) {
-                addSelfHandle(u.uniqueId);
-                addSelfHandle(u.uid);
-                addSelfHandle(u.id);
+                if (addSelfHandle(u.uniqueId)) addedAny = true;
+                if (addSelfHandle(u.uid)) addedAny = true;
+                if (addSelfHandle(u.id)) addedAny = true;
             }
         } catch (e) { }
 
@@ -586,15 +613,14 @@
             var mod = sigi && sigi.AppContext && sigi.AppContext.appContext;
             var su = mod && mod.user;
             if (su) {
-                addSelfHandle(su.uniqueId);
-                addSelfHandle(su.uid);
-                addSelfHandle(su.id);
+                if (addSelfHandle(su.uniqueId)) addedAny = true;
+                if (addSelfHandle(su.uid)) addedAny = true;
+                if (addSelfHandle(su.id)) addedAny = true;
             }
         } catch (e) { }
 
-        var list = Object.keys(selfHandles);
-        if (list.length > 0) {
-            log('[SELF] Excluding logged-in handle(s): ' + list.join(', '));
+        if (addedAny) {
+            log('[SELF] Excluding logged-in handle(s): ' + Object.keys(selfHandles).join(', '));
         }
     };
 
@@ -637,11 +663,11 @@
 
     // ── Deduplicated Chat Row Discovery ──────────────────────────────────────
 
-    var normalizeChatRows = function (rawNodes) {
+    var normalizeChatRows = function (rawNodes, isExactSelector) {
         var candidates = [];
         var i, j;
 
-        // Filter to visible elements inside the left conversation list pane.
+        // Filter to visible elements inside the conversation list pane using true CSS pixels.
         for (i = 0; i < rawNodes.length; i++) {
             var el = rawNodes[i];
             if (!el || el.nodeType !== 1) continue;
@@ -649,9 +675,14 @@
             if (!isVisible(el)) continue;
 
             var rect = getRect(el);
-            if (rect.height < CFG.rowMinHeight || rect.height > scaled(CFG.rowMaxHeight)) continue;
-            if (rect.width < scaled(CFG.rowMinWidth)) continue;
-            if (rect.left >= scaled(CFG.listPaneMaxX)) continue;
+            if (isExactSelector) {
+                if (rect.height < 24 || rect.height > 260) continue;
+                if (rect.width < 90) continue;
+            } else {
+                if (rect.height < CFG.rowMinHeight || rect.height > CFG.rowMaxHeight) continue;
+                if (rect.width < CFG.rowMinWidth) continue;
+                if (rect.left >= CFG.listPaneMaxX) continue;
+            }
 
             // Avoid adding exact duplicate element references.
             var dupRef = false;
@@ -709,7 +740,7 @@
             var sameBand = false;
             for (j = 0; j < deduped.length; j++) {
                 var prev = deduped[j];
-                if (Math.abs(prev.rect.top - item.rect.top) < scaled(CFG.rowDedupeBandY) && Math.abs(prev.rect.left - item.rect.left) < scaled(40)) {
+                if (Math.abs(prev.rect.top - item.rect.top) < CFG.rowDedupeBandY && Math.abs(prev.rect.left - item.rect.left) < 40) {
                     sameBand = true;
                     break;
                 }
@@ -735,9 +766,9 @@
             var c = all[i];
             if (!isVisible(c)) continue;
             var rect = getRect(c);
-            if (rect.left < scaled(40) || rect.left >= scaled(CFG.listPaneMaxX - 100)) continue;
-            if (rect.width < scaled(180) || rect.width > scaled(560)) continue;
-            if (rect.height < scaled(200)) continue;
+            if (rect.left < 40 || rect.left >= CFG.listPaneMaxX - 100) continue;
+            if (rect.width < 180 || rect.width > 560) continue;
+            if (rect.height < 200) continue;
             if (safeClosest(c, CFG.selfNavSelectors.join(', '))) continue;
 
             var children = c.children || [];
@@ -748,7 +779,7 @@
                 var ch = children[j];
                 if (!isVisible(ch)) continue;
                 var cr = getRect(ch);
-                if (cr.height < scaled(36) || cr.height > scaled(160) || cr.width < scaled(160)) continue;
+                if (cr.height < 36 || cr.height > 180 || cr.width < 160) continue;
                 var hasAvatar = safeQueryAll('img', ch).length > 0;
                 var hasText = normalizeText(ch.textContent).length > 0;
                 if (hasAvatar || hasText) {
@@ -772,15 +803,15 @@
     var updateRightPaneBoundary = function (container) {
         if (!container) return;
         var rect = getRect(container);
-        var minBoundary = scaled(260);
-        if (rect.right > minBoundary && rect.right < window.innerWidth - scaled(150)) {
-            rightPaneLeft = Math.max(minBoundary, rect.right - scaled(16));
+        var minBoundary = 250;
+        if (rect.right > minBoundary && rect.right < window.innerWidth - 150) {
+            rightPaneLeft = Math.max(minBoundary, rect.right - 16);
         }
     };
 
     var findChatListContainer = function (rows) {
         var list = rows || chatItems;
-        var minBoundary = scaled(260);
+        var minBoundary = 250;
         if (list && list.length > 0) {
             var parent = list[0].parentElement;
             while (parent && parent !== document.body) {
@@ -793,8 +824,8 @@
             }
             // Still compute boundary from first row if list doesn't overflow yet.
             var rowRect = getRect(list[0]);
-            if (rowRect.right > minBoundary && rowRect.right < window.innerWidth - scaled(150)) {
-                rightPaneLeft = Math.max(minBoundary, rowRect.right - scaled(16));
+            if (rowRect.right > minBoundary && rowRect.right < window.innerWidth - 150) {
+                rightPaneLeft = Math.max(minBoundary, rowRect.right - 16);
             }
         }
 
@@ -811,14 +842,15 @@
         return listContainerCache;
     };
 
+    var warnRejectedRowsOnce = {};
     var findChatItems = function () {
         var i, raw, rows;
 
-        // Tier 1: Exact primary selectors
+        // Tier 1: Exact primary selectors (never dropped by listPaneMaxX)
         for (i = 0; i < CFG.rowSelectorsPrimary.length; i++) {
             raw = safeQueryAll(CFG.rowSelectorsPrimary[i]);
             if (raw.length > 0) {
-                rows = normalizeChatRows(raw);
+                rows = normalizeChatRows(raw, true);
                 if (rows.length > 0) {
                     if (raw.length !== rows.length) {
                         log('[FIND] ' + rows.length + ' rows via primary (deduped from ' + raw.length + '): ' + CFG.rowSelectorsPrimary[i]);
@@ -827,6 +859,10 @@
                     }
                     findChatListContainer(rows);
                     return rows;
+                } else if (!warnRejectedRowsOnce[CFG.rowSelectorsPrimary[i]]) {
+                    warnRejectedRowsOnce[CFG.rowSelectorsPrimary[i]] = true;
+                    var sr = getRect(raw[0]);
+                    log('[FIND-WARN] Selector matched ' + raw.length + ' raw nodes but 0 passed geometry (sample rect=' + Math.round(sr.left) + ',' + Math.round(sr.top) + ',' + Math.round(sr.width) + 'x' + Math.round(sr.height) + ')');
                 }
             }
         }
@@ -835,7 +871,7 @@
         for (i = 0; i < CFG.rowSelectorsFallback.length; i++) {
             raw = safeQueryAll(CFG.rowSelectorsFallback[i]);
             if (raw.length > 0) {
-                rows = normalizeChatRows(raw);
+                rows = normalizeChatRows(raw, false);
                 if (rows.length > 0) {
                     log('[FIND] ' + rows.length + ' rows via fallback (deduped from ' + raw.length + '): ' + CFG.rowSelectorsFallback[i]);
                     findChatListContainer(rows);
@@ -845,7 +881,7 @@
         }
 
         // Tier 3: Zero-selector geometric discovery
-        rows = normalizeChatRows(findGeometricChatRows());
+        rows = normalizeChatRows(findGeometricChatRows(), false);
         if (rows.length > 0) {
             log('[FIND] ' + rows.length + ' rows via geometric fallback');
             findChatListContainer(rows);
@@ -1090,7 +1126,7 @@
                 var h = headers[j];
                 if (!isVisible(h)) continue;
                 var hRect = getRect(h);
-                if (hRect.left < rightPaneLeft - scaled(30)) continue;
+                if (hRect.left < rightPaneLeft - 30) continue;
 
                 var hLinks = safeQueryAll('a[href*="/@"]', h);
                 for (var l = 0; l < hLinks.length; l++) {
@@ -1131,7 +1167,7 @@
             if (!isVisible(al)) continue;
             if (safeClosest(al, CFG.selfNavSelectors.join(', '))) continue;
             var alRect = getRect(al);
-            if (alRect.left >= rightPaneLeft - scaled(20) && alRect.top >= 0 && alRect.top <= scaled(CFG.headerMaxY)) {
+            if (alRect.left >= rightPaneLeft - 20 && alRect.top >= 0 && alRect.top <= CFG.headerMaxY) {
                 var alHandle = extractHandleFromHref(al.getAttribute && al.getAttribute('href'));
                 if (alHandle && !isSelfHandle(alHandle)) {
                     headerZoneLinks.push({ handle: alHandle, top: alRect.top, el: al });
@@ -1158,8 +1194,8 @@
             if (safeClosest(tn, CFG.selfNavSelectors.join(', '))) continue;
             if (composer && (tn === composer || containsNode(tn, composer))) continue;
             var tr = getRect(tn);
-            if (tr.left < rightPaneLeft - scaled(20) || tr.top < 0 || tr.top > scaled(CFG.headerMaxY)) continue;
-            if (tr.height > scaled(120)) continue;
+            if (tr.left < rightPaneLeft - 20 || tr.top < 0 || tr.top > CFG.headerMaxY) continue;
+            if (tr.height > 120) continue;
             var tText = normalizeText(tn.textContent);
             if (!tText || tText.length > 120) continue;
             if (tr.top < bestTop) {
@@ -1174,7 +1210,7 @@
         if (allLinks.length === 0 && !composer) {
             var rightBlocks = safeQueryAll('main, section, [role="main"]');
             for (i = 0; i < rightBlocks.length; i++) {
-                if (getRect(rightBlocks[i]).left >= rightPaneLeft - scaled(20)) {
+                if (getRect(rightBlocks[i]).left >= rightPaneLeft - 20) {
                     fiberAnchors.push(rightBlocks[i]);
                 }
             }
@@ -1264,7 +1300,7 @@
                 el = nodes[j];
                 if (!isVisible(el)) continue;
                 rect = getRect(el);
-                if (rect.left >= rightPaneLeft - scaled(60) || nodes.length === 1) {
+                if (rect.left >= rightPaneLeft - 60 || nodes.length === 1) {
                     return el;
                 }
             }
@@ -1476,8 +1512,8 @@
     var findSendButton = function (messageInput) {
         if (!messageInput) return null;
         var inRect = getRect(messageInput);
-        var maxDistY = scaled(CFG.composerButtonProximityY);
-        var minLeft = rightPaneLeft - scaled(60);
+        var maxDistY = CFG.composerButtonProximityY;
+        var minLeft = rightPaneLeft - 60;
         var i, j, nodes, el, br, target;
 
         for (i = 0; i < CFG.sendButtonSelectors.length; i++) {
@@ -1504,7 +1540,7 @@
             if (!isVisible(el)) continue;
             if (isExcludedActionLabel(el)) continue;
             br = getRect(el);
-            if (br.left >= inRect.right - scaled(100) && Math.abs(br.top - inRect.top) <= scaled(120) && br.width <= scaled(100)) {
+            if (br.left >= inRect.right - 100 && Math.abs(br.top - inRect.top) <= 120 && br.width <= 100) {
                 if (br.right > bestRight) {
                     bestRight = br.right;
                     best = safeClosest(el, 'button, [role="button"]') || el;
@@ -1519,9 +1555,9 @@
         if (!needle || !messageInput) return 0;
 
         var inRect = getRect(messageInput);
-        var minLeft = rightPaneLeft - scaled(20);
-        var minTop = scaled(80);
-        var maxBottom = inRect.top + scaled(30);
+        var minLeft = rightPaneLeft - 20;
+        var minTop = 80;
+        var maxBottom = inRect.top + 30;
         var nodes = safeQueryAll('p, span, div');
         var matches = [];
 
@@ -1567,7 +1603,7 @@
                 var el = nodes[j];
                 if (!isVisible(el)) continue;
                 var r = getRect(el);
-                if (r.left >= rightPaneLeft && r.top >= scaled(80) && r.bottom <= inRect.top + scaled(40)) {
+                if (r.left >= rightPaneLeft && r.top >= 80 && r.bottom <= inRect.top + 40) {
                     return true;
                 }
             }
@@ -1605,6 +1641,8 @@
     var sendMessageAndVerify = function (messageInput) {
         var bubblesBefore = countMatchingChatBubbles(messageInput, message);
         var netBaseline = snapshotNetTracker();
+        setWsSendWindow(true);
+
         var sendBtn = findSendButton(messageInput);
         var clickedTarget = null;
 
@@ -1621,12 +1659,27 @@
         var enterTried = !sendBtn;
         var clearedAtElapsed = -1;
 
+        var finishWithError = function (msg) {
+            setWsSendWindow(false);
+            reportError(msg);
+        };
+
+        var finishWithSuccess = function () {
+            setWsSendWindow(false);
+            reportSuccess();
+        };
+
         var verifyPoll = function () {
             var remaining = getComposerText(messageInput).trim();
             var composerCleared = remaining.length === 0;
             var newBubbles = countMatchingChatBubbles(messageInput, message) - bubblesBefore;
-            var netDelta = getNetDelta(netBaseline);
+            var imHttpDelta = getImHttpSendDelta(netBaseline);
+            var wsDelta = getWsSendDelta(netBaseline);
             var inFlight = getInFlightCount();
+
+            // Require an actual outgoing chat bubble OR an explicit IM message/send HTTP POST.
+            // Idle WebSocket heartbeats alone must NOT be treated as send confirmation!
+            var hasStrongSignal = newBubbles > 0 || imHttpDelta > 0;
 
             if (!composerCleared && clickedTarget && !nativeClickTried && elapsed >= CFG.nativeClickFallbackDelayMs) {
                 nativeClickTried = true;
@@ -1636,26 +1689,26 @@
                 }
             }
 
-            if ((!composerCleared || (newBubbles <= 0 && netDelta <= 0)) && !enterTried && elapsed >= CFG.enterFallbackDelayMs) {
+            if ((!composerCleared || !hasStrongSignal) && !enterTried && elapsed >= CFG.enterFallbackDelayMs) {
                 enterTried = true;
                 log('[SEND] No delivery signal yet, focusing composer and pressing Enter...');
                 focusAndPlaceCaret(messageInput);
                 dispatchEnterKey(messageInput);
             }
 
-            if (composerCleared && (newBubbles > 0 || netDelta > 0)) {
+            if (composerCleared && hasStrongSignal) {
                 if (clearedAtElapsed < 0) {
                     clearedAtElapsed = elapsed;
-                    log('[SEND] Composer cleared with signal (newBubbles=' + newBubbles + ', netPackets=' + netDelta + ', inFlight=' + inFlight + ') — waiting for settle...');
+                    log('[SEND] Composer cleared with signal (newBubbles=' + newBubbles + ', imHttp=' + imHttpDelta + ', ws=' + wsDelta + ', inFlight=' + inFlight + ') — waiting for settle...');
                 }
                 var settledMs = elapsed - clearedAtElapsed;
                 if (settledMs >= CFG.sendSettleMs && (inFlight === 0 || elapsed >= CFG.sendVerifyTimeoutMs - 500 || settledMs >= 4000)) {
                     if (hasVisibleSendFailureBadge(messageInput) || hasImHardFailure(netBaseline)) {
-                        reportError('TikTok failed to deliver message (send error indicator detected)');
+                        finishWithError('TikTok failed to deliver message (send error indicator detected)');
                         return;
                     }
-                    log('[SEND] Delivery confirmed (newBubbles=' + newBubbles + ', netPackets=' + netDelta + ', settleMs=' + settledMs + ')');
-                    reportSuccess();
+                    log('[SEND] Delivery confirmed (newBubbles=' + newBubbles + ', imHttp=' + imHttpDelta + ', ws=' + wsDelta + ', settleMs=' + settledMs + ')');
+                    finishWithSuccess();
                     return;
                 }
             }
@@ -1666,9 +1719,9 @@
 
             if (elapsed >= maxTimeout) {
                 if (!composerCleared) {
-                    reportError('Send not confirmed — message remained in input box');
+                    finishWithError('Send not confirmed — message remained in input box');
                 } else {
-                    reportError('Send not confirmed — composer cleared without outgoing bubble or network request');
+                    finishWithError('Send not confirmed — composer cleared without outgoing bubble or IM send request (ws=' + wsDelta + ')');
                 }
                 return;
             }
@@ -1854,7 +1907,7 @@
         dumpEnvironment();
         ensureNetworkTracker();
         harvestSelfHandles();
-        log('[INIT] Target (' + (isGroup ? 'group' : 'dm') + '): ' + userName + ' | vpScale=' + vpScale.toFixed(2));
+        log('[INIT] Target (' + (isGroup ? 'group' : 'dm') + '): ' + userName);
 
         // Pre-check: if target chat is already open from previous step in same SPA session.
         var preId = resolveActiveChatIdentity();

@@ -48,7 +48,7 @@ public static class AppConstants
     public const string DesktopChromeUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 
-    public const int BundledAutomationScriptVersion = 3;
+    public const int BundledAutomationScriptVersion = 4;
 
     public const string TerminalErrorLoginRequired = "[TERMINAL:LOGIN_REQUIRED]";
 

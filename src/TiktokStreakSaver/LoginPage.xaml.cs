@@ -68,26 +68,37 @@ public partial class LoginPage : ContentPage
 
     private void OnWebViewNavigating(object? sender, WebNavigatingEventArgs e)
     {
-        // http(s) navigations are real pages. Custom schemes (snssdk://, intent://, tiktok://)
-        // crash or white-screen the Android WebView with ERR_UNKNOWN_URL_SCHEME.
-        if (e.Url != null && e.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        // Allow standard web and internal browser schemes needed during login page execution.
+        // Block only external app deep-link schemes (snssdk://, intent://, tiktok://, aweme://, market://)
+        // which crash or white-screen Android WebView with ERR_UNKNOWN_URL_SCHEME.
+        var url = e.Url ?? string.Empty;
+        if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            url.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+            url.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) ||
+            url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
             return;
+        }
 
         e.Cancel = true;
 
         const string key = "params_url=";
-        var idx = e.Url?.IndexOf(key, StringComparison.Ordinal) ?? -1;
-        if (idx < 0 || e.Url == null)
+        var idx = url.IndexOf(key, StringComparison.Ordinal);
+        if (idx < 0)
             return;
 
-        var rest = e.Url.Substring(idx + key.Length);
+        var rest = url.Substring(idx + key.Length);
         var amp = rest.IndexOf('&');
         if (amp > 0)
             rest = rest.Substring(0, amp);
 
         var decoded = Uri.UnescapeDataString(rest);
-        if (decoded.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        if (decoded.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            decoded.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
             TikTokWebView.Source = decoded;
+        }
     }
 
     private async Task TryCompleteExistingSessionAsync()
@@ -128,7 +139,13 @@ public partial class LoginPage : ContentPage
     private void OnRefreshClicked(object? sender, EventArgs e)
     {
         LoadingOverlay.IsVisible = true;
-        TikTokWebView.Reload();
+        TikTokWebViewHelper.ResumeAndRefreshLoginWebView(TikTokWebView, AppConstants.DesktopChromeUserAgent);
+    }
+
+    private void OnResetClicked(object? sender, EventArgs e)
+    {
+        LoadingOverlay.IsVisible = true;
+        TikTokWebViewHelper.ResetAndReloadLoginWebView(TikTokWebView, AppConstants.DesktopChromeUserAgent);
     }
 
     private void TearDownLoginWebView()

@@ -27,7 +27,8 @@ public static class TikTokWebViewHelper
             {
                 awv.StopLoading();
                 awv.OnPause();
-                awv.PauseTimers();
+                // Do NOT call PauseTimers(): it is process-global on Android and freezes JS timers
+                // for every subsequent WebView (including the next LoginPage open).
                 awv.LoadUrl("about:blank");
             }
             webView.Source = null;
@@ -64,10 +65,60 @@ public static class TikTokWebViewHelper
 #endif
     }
 
+    public static void ResumeAndRefreshLoginWebView(WebView webView, string? customUserAgent = null)
+    {
+#if ANDROID
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (webView.Handler?.PlatformView is Android.Webkit.WebView awv)
+            {
+                awv.StopLoading();
+                ConfigureAndroidWebView(awv, customUserAgent);
+                awv.ClearCache(false);
+                var currentUrl = awv.Url ?? string.Empty;
+                if (currentUrl.Contains("tiktok.com", StringComparison.OrdinalIgnoreCase))
+                    awv.Reload();
+                else
+                    awv.LoadUrl(LoginUrl);
+                return;
+            }
+            webView.Source = LoginUrl;
+        });
+#else
+        webView.Reload();
+#endif
+    }
+
+    public static void ResetAndReloadLoginWebView(WebView webView, string? customUserAgent = null)
+    {
+#if ANDROID
+        ClearAllCookies();
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (webView.Handler?.PlatformView is Android.Webkit.WebView awv)
+            {
+                awv.StopLoading();
+                awv.ClearCache(true);
+                awv.ClearHistory();
+                ConfigureAndroidWebView(awv, customUserAgent);
+                awv.LoadUrl(LoginUrl);
+                return;
+            }
+            webView.Source = LoginUrl;
+        });
+#else
+        ClearAllCookies();
+        webView.Source = LoginUrl;
+#endif
+    }
+
 #if ANDROID
     public static void ConfigureAndroidWebView(Android.Webkit.WebView webView, string? customUserAgent = null)
     {
+        webView.OnResume();
+        webView.ResumeTimers();
         webView.Settings.JavaScriptEnabled = true;
+        webView.Settings.JavaScriptCanOpenWindowsAutomatically = true;
         webView.Settings.DomStorageEnabled = true;
         webView.Settings.DatabaseEnabled = true;
         webView.Settings.CacheMode = Android.Webkit.CacheModes.Normal;
